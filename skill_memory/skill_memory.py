@@ -115,7 +115,6 @@ def update_memory(memory_path: str, log_path: str, server: callable, model_name:
                 knowledge_base.append(knowledge_base_item.strip())
                 score_base.append(float(score.strip()))
 
-
     print("-" * 100
           + "\nskill memory"
           + "\n"
@@ -182,7 +181,6 @@ if __name__ == "__main__":
     log_path_list = []
     for log in logs:
         files = os.listdir(os.path.join(log_dir, log))
-#        if not log.split("_")[-1].isdigit() or int(log.split("_")[-1]) > 20: continue # skip logs after 20 steps
         for file in files:
             if (file.endswith("_metrics.txt") or file.endswith("_metrics.json")) and not file.endswith("_best_metrics.txt") and not "step_0" in file:
                 log_path_list.append(os.path.join(log_dir, log, file))

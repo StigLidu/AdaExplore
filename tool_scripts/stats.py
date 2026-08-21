@@ -325,7 +325,6 @@ def main():
         print(f"Processing log folder: {log_folder}")
         print(f"{'='*60}")
 
-        # [TODO]:
         if "FIT" in log_folder:
             print(f"Skipping {log_folder} because it is a FIT folder")
             continue

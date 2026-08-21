@@ -25,10 +25,6 @@ from agent.inference_server import create_inference_server
 logger = logging.getLogger(__name__)
 
 # MCTS Reward Constants
-# REWARD_NOT_COMPILED = 0.0  # Reward for kernels that don't compile
-# REWARD_COMPILED_BUT_INCORRECT = 0.1  # Reward for kernels that compile but are incorrect
-# REWARD_MIN = 0.2  # Minimum reward for correct kernels
-# REWARD_MAX = 1.0  # Maximum reward for correct kernels
 
 REWARD_NOT_COMPILED = 0.0
 REWARD_COMPILED_BUT_INCORRECT = 0.05
@@ -837,8 +833,6 @@ def mcts_search(
         if file_handle is not None:
             file_handle.close()
         
-        #logger.debug("========== MCTS All Root-to-Leaf Paths ==========")
-        #print_paths(optimizer.root)
     else:
         logger.debug("Cannot output MCTS tree structure: no tree root node found.")
     
@@ -920,7 +914,6 @@ if __name__ == "__main__":
             ref_arch_src, inference_server, args, log_path=result_save_path
         )
         
-        #logger.info(f"Global Best Kernel: {global_best_kernel}")
         logger.info(f"Global Best Metrics: {global_best_metrics}")
         
         with open(os.path.join(result_save_path, "global_best_kernel.py"), "w") as f:

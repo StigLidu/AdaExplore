@@ -902,9 +902,7 @@ def run_evaluation_sync(
     Similar to wrapped_eval_kernel_against_ref
     """
     # Get the path to the subprocess runner script
-    # Find the src directory
     current_file_dir = os.path.dirname(os.path.abspath(__file__))
-    # Go up to parent directory (repo root)
     repo_root = os.path.dirname(current_file_dir)
     eval_file_dir = os.path.join(repo_root, 'src')
     
@@ -1574,10 +1572,6 @@ async def evaluate_fit_kernel(request: FITEvaluationRequest):
             # Ensure the solution file is removed
             if solution_file and os.path.exists(solution_file):
                 pass
-                # try:
-                #     os.remove(solution_file)
-                # except Exception as e:
-                #     logger.warning(f"Failed to remove solution file {solution_file}: {e}")
 
     except asyncio.TimeoutError:
         execution_time = time.time() - total_start_time

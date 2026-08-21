@@ -462,12 +462,6 @@ def generate_data(
             else:
                 prompt = prompt_fn(selected_examples, num_examples_per_request)
             
-            # Save prompt to file for debugging
-            # prompt_filename = f"prompt_{level}_{attempt_count}.txt"
-            # prompt_path = os.path.join(output_dir, prompt_filename)
-            # with open(prompt_path, "w") as f:
-            #     f.write(prompt)
-            
             try:
                 # Query LLM
                 response = query_inference_server(
