@@ -133,10 +133,11 @@ def extract_step(filename, log_folder):
             return int(parts[1])
         else:
             raise ValueError(f"log folder does not match the file name pattern: {filename}")
-    elif "step_" in filename and ("MCTS" in log_folder or "MH" in log_folder or "CHAIN" in log_folder):
-        return int(filename.split("step_")[1].split("_")[0])
     else:
-        raise ValueError(f"log folder does not match the file name pattern: {filename}")
+        try:
+            return int(filename.split("step_")[1].split("_")[0])
+        except ValueError:
+            raise ValueError(f"log folder does not match the file name pattern: {filename}")
 
 def has_eval_error(content):
     """Check if content contains evaluation errors."""
@@ -162,6 +163,7 @@ def process_log_folder(
     count_1_2 = 0
     count_2 = 0
     prefix_best_data = {}
+    new_count = 0
     if args.filter_meaningless:
         with open(args.meaningless_list_path, "r") as f:
             meaningless_list = [line.strip() for line in f.readlines()]
@@ -205,10 +207,13 @@ def process_log_folder(
                 continue
 
         # Find best metrics file
-        best_metrics_path = next(
-            (os.path.join(folder_path, f) for f in os.listdir(folder_path) if args.best_metrics_file in f),
-            None,
-        )
+
+        first_try = args.best_metrics_file.replace("_on_sf_", "_on_sf_new_")
+        first_try_path = next((os.path.join(folder_path, f) for f in os.listdir(folder_path) if first_try in f), None)
+        best_metrics_path = next((os.path.join(folder_path, f) for f in os.listdir(folder_path) if args.best_metrics_file in f), None)
+        if first_try_path is not None:
+            best_metrics_path = first_try_path
+            new_count += 1
 
         if to_eval_task_ids is not None and (level, problem_id) not in to_eval_task_ids:
             continue
@@ -289,6 +294,7 @@ def process_log_folder(
             print(f"Bug Task ID: {level} {problem_id}")
 
     return {
+        "new_count": new_count,
         "correct_count": correct_count,
         "sum_speedup": sum_speedup,
         "total_count": total_count,
@@ -359,6 +365,7 @@ def main():
         if tc > 0:
             rule = "─" * 60
             gm_all = math.exp(stats['log_sum_speedup_with_incorrect'] / tc)
+            print(f"  {'New count':<18}{stats['new_count']}")
             print(f"\n{rule}")
             print(f"  Summary · {log_folder}")
             print(rule)

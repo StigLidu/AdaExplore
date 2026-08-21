@@ -6,107 +6,76 @@ import triton
 import triton.language as tl
 import torch as th
 
-# Triton kernel: L2-normalize many vectors of length L (each vector normalized independently).
-# This kernel processes ROWS_PER_PROG rows per program and tiles the vector length with
-# a constexpr BLOCK so each row can be done in few (or one) chunk(s).
+# Fused Triton kernel: per-row L2 normalization with optional per-sample scaling.
+# This implementation uses a fast-path when BLOCK >= L (load whole row once) and
+# processes multiple rows per program to maximize occupancy on A6000.
 @triton.jit
-def _l2_norm_kernel(
+def _l2_row_norm_kernel(
     x_ptr,           # pointer to input (flat)
     out_ptr,         # pointer to output (flat)
     num_rows,        # number of rows (runtime)
-    L,               # length of each vector (runtime)
-    eps,             # small epsilon to avoid div by zero
-    ROWS_PER_PROG: tl.constexpr,  # how many rows each program handles
-    BLOCK: tl.constexpr,  # tile size for processing chunks of the vector
-):
-    pid = tl.program_id(0)  # which program
-    base_row = pid * ROWS_PER_PROG
-
-    # rows this program handles
-    rows = base_row + tl.arange(0, ROWS_PER_PROG)             # shape: (ROWS_PER_PROG,)
-    row_mask = rows < num_rows                               # which rows are valid
-    row_base = rows * L                                      # starting index for each row in flat buffer
-
-    # accumulator per row
-    sumsq = tl.zeros((ROWS_PER_PROG,), dtype=tl.float32)
-
-    off = 0
-    # loop over chunks of size BLOCK (BLOCK is constexpr)
-    while off < L:
-        offs = tl.arange(0, BLOCK)                           # shape: (BLOCK,)
-        # compute 2D indices: (ROWS_PER_PROG, BLOCK)
-        idxs = row_base[:, None] + off + offs[None, :]
-        # mask columns inside vector bounds and invalidate whole rows beyond num_rows
-        mask_cols = (off + offs) < L                         # shape: (BLOCK,)
-        mask = row_mask[:, None] & mask_cols[None, :]        # shape: (ROWS_PER_PROG, BLOCK)
-        vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)   # shape: (ROWS_PER_PROG, BLOCK)
-        # accumulate sum of squares per row (reduce across BLOCK axis)
-        sumsq = sumsq + tl.sum(vals * vals, axis=1)
-        off += BLOCK
-
-    # compute inverse norm per row
-    inv_norm = 1.0 / tl.sqrt(sumsq + eps)                   # shape: (ROWS_PER_PROG,)
-
-    # Second pass: write normalized values for all valid rows handled by this program
-    off = 0
-    while off < L:
-        offs = tl.arange(0, BLOCK)
-        idxs = row_base[:, None] + off + offs[None, :]
-        mask_cols = (off + offs) < L
-        mask = row_mask[:, None] & mask_cols[None, :]
-        vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)
-        out_vals = vals * inv_norm[:, None]
-        tl.store(out_ptr + idxs, out_vals, mask=mask)
-        off += BLOCK
-
-@triton.jit
-def _l2_norm_kernel_fused(
-    x_ptr,           # pointer to input (flat)
-    out_ptr,         # pointer to output (flat)
-    num_rows,        # number of rows (runtime)
-    L,               # length of each vector (runtime)
+    L,               # length of each row (runtime)
     eps,             # small epsilon to avoid div by zero
     sample_scale,    # runtime scalar to apply after intra-normalization (1.0 / sqrt(K))
     ROWS_PER_PROG: tl.constexpr,  # how many rows each program handles
     BLOCK: tl.constexpr,          # tile size for processing chunks of the vector
 ):
-    """
-    Fused kernel that:
-      - computes per-row sumsq over length L
-      - computes inv_norm = 1.0 / sqrt(sumsq + eps)
-      - writes normalized row values multiplied by sample_scale
-
-    This replaces the previous multi-kernel pipeline and eliminates the per-row sums buffer
-    and the separate reduction + scaling kernels.
-    """
     pid = tl.program_id(0)
     base_row = pid * ROWS_PER_PROG
 
     rows = base_row + tl.arange(0, ROWS_PER_PROG)       # (ROWS_PER_PROG,)
-    row_mask = rows < num_rows                          # (ROWS_PER_PROG,)
-    row_base = rows * L
+    row_mask = rows < num_rows                          # which rows are valid
+    row_base = rows * L                                 # base offset per row in flattened buffer
 
-    # accumulate sumsq per row
+    # Fast-path: if BLOCK >= L, load padded row once and compute everything in-register.
+    if BLOCK >= L:
+        offs = tl.arange(0, BLOCK)                      # (BLOCK,)
+        idxs = row_base[:, None] + offs[None, :]        # (ROWS_PER_PROG, BLOCK)
+        mask_cols = offs < L
+        mask = row_mask[:, None] & mask_cols[None, :]
+        vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)  # (ROWS_PER_PROG, BLOCK)
+        # compute per-row sumsq using the loaded tile
+        sumsq = tl.sum(vals * vals, axis=1)               # (ROWS_PER_PROG,)
+        inv_norm = 1.0 / tl.sqrt(sumsq + eps)             # (ROWS_PER_PROG,)
+        out_vals = vals * inv_norm[:, None] * sample_scale
+        tl.store(out_ptr + idxs, out_vals, mask=mask)
+        return
+
+    # General case: tile across L with full tiles (no column mask) except final partial tile.
     sumsq = tl.zeros((ROWS_PER_PROG,), dtype=tl.float32)
-
     off = 0
-    # loop over chunks; when BLOCK == L this executes a single iteration
-    while off < L:
+    # process full BLOCK tiles
+    while off + BLOCK <= L:
+        offs = tl.arange(0, BLOCK)
+        idxs = row_base[:, None] + off + offs[None, :]
+        mask = row_mask[:, None]
+        vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)
+        sumsq = sumsq + tl.sum(vals * vals, axis=1)
+        off += BLOCK
+
+    # final partial tile (masked)
+    if off < L:
         offs = tl.arange(0, BLOCK)
         idxs = row_base[:, None] + off + offs[None, :]
         mask_cols = (off + offs) < L
         mask = row_mask[:, None] & mask_cols[None, :]
-        vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)   # (ROWS_PER_PROG, BLOCK)
-        # keep as fp32; tl.load returns fp32 for fp32 tensors already
+        vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)
         sumsq = sumsq + tl.sum(vals * vals, axis=1)
+
+    inv_norm = 1.0 / tl.sqrt(sumsq + eps)
+
+    # second pass: write normalized values back
+    off = 0
+    while off + BLOCK <= L:
+        offs = tl.arange(0, BLOCK)
+        idxs = row_base[:, None] + off + offs[None, :]
+        mask = row_mask[:, None]
+        vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)
+        out_vals = vals * inv_norm[:, None] * sample_scale
+        tl.store(out_ptr + idxs, out_vals, mask=mask)
         off += BLOCK
 
-    # compute inverse norm per row (for normalization)
-    inv_norm = 1.0 / tl.sqrt(sumsq + eps)  # (ROWS_PER_PROG,)
-
-    # second pass: write normalized values and apply sample-level scaling
-    off = 0
-    while off < L:
+    if off < L:
         offs = tl.arange(0, BLOCK)
         idxs = row_base[:, None] + off + offs[None, :]
         mask_cols = (off + offs) < L
@@ -114,27 +83,34 @@ def _l2_norm_kernel_fused(
         vals = tl.load(x_ptr + idxs, mask=mask, other=0.0)
         out_vals = vals * inv_norm[:, None] * sample_scale
         tl.store(out_ptr + idxs, out_vals, mask=mask)
-        off += BLOCK
 
-def triton_l2_normalize_rows(x: torch.Tensor, B: int = None, K: int = None, eps: float = 1e-12, BLOCK: int = 512, ROWS_PER_PROG: int = 8, out: torch.Tensor = None):
+
+def triton_l2_normalize_rows(x: torch.Tensor, K: int = None, eps: float = 1e-12,
+                             BLOCK: int = 512, ROWS_PER_PROG: int = 32, out: torch.Tensor = None):
     """
-    Normalize each row of x (2D tensor) to unit L2 norm, and apply a per-sample scalar scaling
-    equal to 1.0 / sqrt(K) (this is equivalent to flattening and L2-normalizing across all rows
-    when each intra-row vector has been L2-normalized).
-    This single-kernel implementation computes per-row normalization and applies the sample-level
-    scalar in the same pass, removing extra buffers and kernels.
+    Normalize each row of x (2D tensor) to unit L2 norm, and apply an optional sample-level scalar
+    equal to 1.0 / sqrt(K) if K is provided. The kernel operates row-wise and writes results to out
+    (in-place if out is None and x is contiguous).
 
-    x: Tensor of shape (num_rows, L), on CUDA, dtype float32
-    B: number of samples (unused in the kernel, provided for API compatibility)
-    K: number of rows per sample (cluster_size). If provided sample_scale = 1.0 / sqrt(K), otherwise 1.0.
+    Args:
+        x: Tensor of shape (num_rows, L), CUDA float32
+        K: if provided, sample_scale = 1.0 / sqrt(K)
+        BLOCK: tile size (constexpr) (kept for API compatibility, but tuning may override)
+        ROWS_PER_PROG: how many rows each Triton program processes (constexpr) (kept for API compatibility)
+        out: optional output tensor (must have same shape and dtype)
+    Returns:
+        out tensor (same device/dtype as x)
     """
     assert x.is_cuda, "Input must be on CUDA"
     assert x.dtype == torch.float32, "Only float32 supported"
 
-    x_contig = x.contiguous()
+    # Avoid unnecessary copy if already contiguous
+    if not x.is_contiguous():
+        x_contig = x.contiguous()
+    else:
+        x_contig = x
     num_rows, L = x_contig.shape
 
-    # If out is provided, validate; otherwise operate in-place.
     if out is None:
         out_contig = x_contig
     else:
@@ -144,28 +120,73 @@ def triton_l2_normalize_rows(x: torch.Tensor, B: int = None, K: int = None, eps:
             raise ValueError("out must be float32")
         if out.shape != x_contig.shape:
             raise ValueError("out must have same shape as x")
-        out_contig = out.contiguous()
+        out_contig = out if out.is_contiguous() else out.contiguous()
 
-    # compute sample-level scaling scalar (1 / sqrt(K)) if K provided; otherwise default to 1.0
     sample_scale = 1.0
     if K is not None:
         sample_scale = 1.0 / math.sqrt(float(K))
 
-    # grid: one program handles ROWS_PER_PROG rows
-    grid = ((num_rows + ROWS_PER_PROG - 1) // ROWS_PER_PROG,)
+    # Manual autotune over a small candidate set and cache best config per feature length L.
+    # This autotune runs during warm-up and is cached to avoid repeated benchmarking.
+    global _L2_NORM_TUNED
+    try:
+        _L2_NORM_TUNED
+    except NameError:
+        _L2_NORM_TUNED = {}
 
-    # launch fused kernel; pass ROWS_PER_PROG and BLOCK as constexpr
-    _l2_norm_kernel_fused[grid](
-        x_contig,               # x_ptr
-        out_contig,             # out_ptr
-        num_rows,               # num_rows (runtime)
-        L,                      # L (runtime)
-        eps,                    # eps
-        sample_scale,           # runtime scalar applied after intra-normalization
-        ROWS_PER_PROG=ROWS_PER_PROG,
-        BLOCK=BLOCK
+    best_cfg = _L2_NORM_TUNED.get(L, None)
+    if best_cfg is None:
+        candidates = []
+        for blk in (128, 256, 512):
+            for rpp in (4, 8, 16, 32):
+                candidates.append((blk, rpp))
+
+        import time
+        best_time = float('inf')
+        # Quick benchmark for each candidate configuration
+        for blk, rpp in candidates:
+            grid = ((num_rows + rpp - 1) // rpp,)
+            # small warm-up runs
+            for _ in range(2):
+                _l2_row_norm_kernel[grid](
+                    x_contig, out_contig,
+                    num_rows, L, eps, sample_scale,
+                    ROWS_PER_PROG=rpp,
+                    BLOCK=blk
+                )
+            torch.cuda.synchronize()
+            # timed runs (small number to keep tuning quick)
+            iters = 5
+            t0 = time.perf_counter()
+            for _ in range(iters):
+                _l2_row_norm_kernel[grid](
+                    x_contig, out_contig,
+                    num_rows, L, eps, sample_scale,
+                    ROWS_PER_PROG=rpp,
+                    BLOCK=blk
+                )
+            torch.cuda.synchronize()
+            t = (time.perf_counter() - t0) / float(iters)
+            if t < best_time:
+                best_time = t
+                best_cfg = (blk, rpp)
+        # Fallback in case tuning failed to choose
+        if best_cfg is None:
+            best_cfg = (BLOCK, ROWS_PER_PROG)
+        _L2_NORM_TUNED[L] = best_cfg
+
+    blk, rpp = best_cfg
+    grid = ((num_rows + rpp - 1) // rpp,)
+
+    # Final run using the selected configuration
+    _l2_row_norm_kernel[grid](
+        x_contig, out_contig,
+        num_rows, L, eps, sample_scale,
+        ROWS_PER_PROG=rpp,
+        BLOCK=blk
     )
     return out_contig
+
 
 class ModelNew(nn.Module):
     def __init__(self, cluster_size, feature_size, ghost_clusters):
@@ -178,11 +199,11 @@ class ModelNew(nn.Module):
         init_sc = (1 / math.sqrt(feature_size))
         clusters = cluster_size + ghost_clusters
 
-        # The `clusters` weights are the `(w,b)` in the paper
+        # The `clusters` weights are the linear projection (D x (K+G))
         self.clusters = nn.Parameter(init_sc * th.randn(feature_size, clusters))
+        # Keep PyTorch BatchNorm (training/eval semantics preserved)
         self.batch_norm = nn.BatchNorm1d(clusters)
-        # The `clusters2` weights are the visual words `c_k` in the paper
-        # Store them directly as (K, D) so forward can use them without squeezing/transposing.
+        # Store clusters2 as (K, D) for efficient broadcasting and fewer transposes later
         self.clusters2 = nn.Parameter(init_sc * th.randn(cluster_size, feature_size))
         self.out_dim = self.cluster_size * feature_size
 
@@ -200,54 +221,65 @@ class ModelNew(nn.Module):
         if x.dim() != 3:
             raise ValueError("Input must be 3D B x N x D")
 
-        max_sample = x.size(1)
-        B = x.size(0)
-        N = x.size(1)
-        D = self.feature_size
+        B, N, D = x.shape
         K = self.cluster_size
 
-        x_flat = x.view(-1, self.feature_size)  # (B*N) x D
+        # Flatten features for projection
+        x_contig = x.contiguous()
+        x_flat = x_contig.view(-1, self.feature_size)  # (B*N) x D
 
         if x_flat.device != self.clusters.device:
             msg = f"x.device {x_flat.device} != cluster.device {self.clusters.device}"
             raise ValueError(msg)
 
-        # Compute assignments via linear projection and batchnorm + softmax
-        assignment = th.matmul(x_flat, self.clusters)  # (BN x D) x (D x (K+G)) -> BN x (K+G)
+        # Compute assignments: linear projection + batchnorm + softmax
+        # (BN x D) @ (D x (K+G)) -> BN x (K+G)
+        assignment = th.matmul(x_flat, self.clusters)
         assignment = self.batch_norm(assignment)
-        assignment = F.softmax(assignment, dim=1)  # BN x (K+G)
+        assignment = F.softmax(assignment, dim=1)
         # remove ghost assignments
         assignment = assignment[:, :self.cluster_size]
-        assignment = assignment.view(-1, max_sample, self.cluster_size)  # -> B x N x K
+        assignment = assignment.view(B, N, K)  # -> B x N x K
+
+        # a_sum: B x 1 x K
         a_sum = th.sum(assignment, dim=1, keepdim=True)  # B x 1 x K
 
-        # Build `a` in B x K x D layout to match `vlad` (which will be B x K x D).
-        clusters2_kd = self.clusters2  # K x D (pre-shaped in constructor)
+        # Prepare clusters2 as K x D and compute 'a' as B x K x D
+        clusters2_kd = self.clusters2  # (K, D)
         a = a_sum.squeeze(1).unsqueeze(2) * clusters2_kd.unsqueeze(0)  # B x K x D
 
-        assignment = assignment.transpose(1, 2)  # B x K x N
-        x_reshaped = x_flat.view(-1, max_sample, self.feature_size)  # B x N x D
+        # Compute vlad via batched matmul: (B x K x N) @ (B x N x D) -> B x K x D
+        assignment_t = assignment.transpose(1, 2)  # B x K x N
+        x_reshaped = x_flat.view(B, N, D)          # B x N x D
+        vlad = th.matmul(assignment_t, x_reshaped)  # B x K x D
 
-        # vlad = assignment @ x  -> (B x K x N) x (B x N x D) -> B x K x D
-        vlad = th.matmul(assignment, x_reshaped)  # B x K x D
-
-        # subtract a (same layout)
+        # Subtract a
         vlad = vlad - a  # B x K x D
 
-        # L2 intra norm across the D dimension for each (B, K) vector.
-        # Keep vlad in B x K x D, view as (B*K, D) and normalize rows using Triton multi-kernel pipeline.
+        # Intra-normalize each (B,K) vector across D and scale by 1/sqrt(K) so that
+        # flattened vectors are normalized without a separate final reduction.
         vlad_rows = vlad.contiguous().view(-1, self.feature_size)  # (B*K) x D
 
-        # Use Triton multi-kernel pipeline to:
-        #  - compute per-row sumssq and normalized rows,
-        #  - reduce per-sample sums into per-sample inv_sqrt (K passed as constexpr),
-        #  - scale rows by per-sample inv_sqrt.
-        # Choose BLOCK and ROWS_PER_PROG tuned for Ampere and D=512.
-        vlad_rows_norm = triton_l2_normalize_rows(vlad_rows, B=B, K=K, eps=1e-12, BLOCK=256, ROWS_PER_PROG=4)
+        # Use Triton fused kernel with BLOCK tuned to feature_size (512) and many rows per program (32)
+        # to capitalize on Ampere characteristics and reduce global memory traffic (fast-path).
+        vlad_rows = triton_l2_normalize_rows(vlad_rows, K=K, eps=1e-12, BLOCK=512, ROWS_PER_PROG=32)
 
-        # reshape back to B x K x D (already fully normalized per-sample)
-        vlad = vlad_rows_norm.view(B, self.cluster_size, self.feature_size)  # B x K x D
+        # Reshape back to (B, K, D) and flatten to (B, K*D)
+        vlad = vlad_rows.view(B, K, D)
+        vlad_flat = vlad.reshape(B, K * D)  # B x DK
 
-        # flatten to B x DK and return
-        vlad_flat = vlad.reshape(B, self.cluster_size * self.feature_size)  # -> B x DK
         return vlad_flat  # B x DK
+
+
+# Keep the original input generation utilities for compatibility
+batch_size = 2048
+num_features = 100
+num_clusters = 32
+feature_size = 512
+ghost_clusters = 0
+
+def get_inputs():
+    return [torch.rand(batch_size, num_features, feature_size).cuda()]
+
+def get_init_inputs():
+    return [num_clusters, feature_size, ghost_clusters]

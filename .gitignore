@@ -46,3 +46,4 @@ test.txt
 # Paper artifacts
 outputs_paper/*
 experiments
+work/*

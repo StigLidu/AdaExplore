@@ -1,0 +1,152 @@
+#! ## Triton Language API Reference
+#!
+#! Below is the complete public API of `triton.language` (Triton 3.1.0),
+#! extracted from the installed package. `tl` denotes `triton.language`.
+#!
+#! This listing is exhaustive: a name that does not appear here is not part of the
+#! API and calling it will fail. Consult it before using any `tl.*` symbol, and
+#! check the signature before passing arguments.
+### triton.language (122 symbols)||999
+tl.PropagateNan  (class)||999
+tl.TRITON_MAX_TENSOR_NUMEL  (int)||999
+tl.abs(x, _builder=None)||999
+tl.advance(base, offsets, _builder=None)||999
+tl.arange(start, end, _builder=None)||999
+tl.argmax(*args, **kwargs)||999
+tl.argmin(*args, **kwargs)||999
+tl.associative_scan(input, axis, combine_fn, reverse=False, _builder=None, _generator=None)||999
+tl.atomic_add(pointer, val, mask=None, sem=None, scope=None, _builder=None)||999
+tl.atomic_and(pointer, val, mask=None, sem=None, scope=None, _builder=None)||999
+tl.atomic_cas(pointer, cmp, val, sem=None, scope=None, _builder=None)||999
+tl.atomic_max(pointer, val, mask=None, sem=None, scope=None, _builder=None)||999
+tl.atomic_min(pointer, val, mask=None, sem=None, scope=None, _builder=None)||999
+tl.atomic_or(pointer, val, mask=None, sem=None, scope=None, _builder=None)||999
+tl.atomic_xchg(pointer, val, mask=None, sem=None, scope=None, _builder=None)||999
+tl.atomic_xor(pointer, val, mask=None, sem=None, scope=None, _builder=None)||999
+tl.bfloat16  (dtype)||999
+tl.block_type(element_ty: 'dtype', shape: 'List')||999
+tl.broadcast(input, other, _builder=None)||999
+tl.broadcast_to(input, *shape, _builder=None)||999
+tl.cast(input, dtype: 'dtype', fp_downcast_rounding: 'Optional[str]' = None, bitcast: 'bool' = False, _builder=None)||999
+tl.cat(input, other, can_reorder=False, _builder=None)||999
+tl.cdiv(*args, **kwargs)||999
+tl.ceil(x, _builder=None)||999
+tl.clamp(x, min, max, propagate_nan: 'constexpr' = <PROPAGATE_NAN.NONE: 0>, _builder=None)||999
+tl.const()||999
+tl.const_pointer_type(element_ty: 'dtype', address_space: 'int' = 1)||999
+tl.constexpr(value)||999
+tl.cos(x, _builder=None)||999
+tl.cumprod(*args, **kwargs)||999
+tl.cumsum(*args, **kwargs)||999
+tl.debug_barrier(_builder=None)||999
+tl.device_assert(cond, msg='', _builder=None)||999
+tl.device_print(prefix, *args, hex=False, _builder=None)||999
+tl.div_rn(x, y, _builder=None)||999
+tl.dot(input, other, acc=None, input_precision=None, allow_tf32=None, max_num_imprecise_acc=None, out_dtype=triton.language.float32, _builder=None)||999
+tl.dtype(name)||999
+tl.erf(x, _builder=None)||999
+tl.exp(x, _builder=None)||999
+tl.exp2(x, _builder=None)||999
+tl.expand_dims(input, axis, _builder=None)||999
+tl.fdiv(x, y, ieee_rounding=False, _builder=None)||999
+tl.flip(*args, **kwargs)||999
+tl.float16  (dtype)||999
+tl.float32  (dtype)||999
+tl.float64  (dtype)||999
+tl.float8e4b15  (dtype)||999
+tl.float8e4b8  (dtype)||999
+tl.float8e4nv  (dtype)||999
+tl.float8e5  (dtype)||999
+tl.float8e5b16  (dtype)||999
+tl.floor(x, _builder=None)||999
+tl.fma(x, y, z, _builder=None)||999
+tl.full(shape, value, dtype, _builder=None)||999
+tl.function_type(ret_types: 'List[dtype]', param_types: 'List[dtype]') -> 'None'||999
+tl.histogram(input, num_bins, _builder=None, _generator=None)||999
+tl.inline_asm_elementwise(asm: 'str', constraints: 'str', args: 'Sequence', dtype: 'Union[dtype, Sequence[dtype]]', is_pure: 'bool', pack: 'int', _builder=None)||999
+tl.int1  (dtype)||999
+tl.int16  (dtype)||999
+tl.int32  (dtype)||999
+tl.int64  (dtype)||999
+tl.int8  (dtype)||999
+tl.interleave(*args, **kwargs)||999
+tl.join(a, b, _builder=None)||999
+tl.load(pointer, mask=None, other=None, boundary_check=(), padding_option='', cache_modifier='', eviction_policy='', volatile=False, _builder=None)||999
+tl.log(x, _builder=None)||999
+tl.log2(x, _builder=None)||999
+tl.make_block_ptr(base: 'tensor', shape, strides, offsets, block_shape, order, _builder=None)||999
+tl.max(*args, **kwargs)||999
+tl.max_constancy(input, values, _builder=None)||999
+tl.max_contiguous(input, values, _builder=None)||999
+tl.maximum(x, y, propagate_nan: 'constexpr' = <PROPAGATE_NAN.NONE: 0>, _builder=None)||999
+tl.min(*args, **kwargs)||999
+tl.minimum(x, y, propagate_nan: 'constexpr' = <PROPAGATE_NAN.NONE: 0>, _builder=None)||999
+tl.multiple_of(input, values, _builder=None)||999
+tl.num_programs(axis, _builder=None)||999
+tl.pair_uniform_to_normal(*args, **kwargs)||999
+tl.permute(input, *dims, _builder=None)||999
+tl.philox(*args, **kwargs)||999
+tl.philox_impl(*args, **kwargs)||999
+tl.pi32_t  (pointer_type)||999
+tl.pointer_type(element_ty: 'dtype', address_space: 'int' = 1)||999
+tl.program_id(axis, _builder=None)||999
+tl.rand(*args, **kwargs)||999
+tl.rand4x(*args, **kwargs)||999
+tl.randint(*args, **kwargs)||999
+tl.randint4x(*args, **kwargs)||999
+tl.randn(*args, **kwargs)||999
+tl.randn4x(*args, **kwargs)||999
+tl.range(arg1, arg2=None, step=None, num_stages=None)||999
+tl.ravel(*args, **kwargs)||999
+tl.reduce(input, axis, combine_fn, keep_dims=False, _builder=None, _generator=None)||999
+tl.reshape(input, *shape, can_reorder=False, _builder=None)||999
+tl.rsqrt(x, _builder=None)||999
+tl.sigmoid(*args, **kwargs)||999
+tl.sin(x, _builder=None)||999
+tl.softmax(*args, **kwargs)||999
+tl.sort(*args, **kwargs)||999
+tl.split(a, _builder=None, _generator=None) -> 'tuple[tensor, tensor]'||999
+tl.sqrt(x, _builder=None)||999
+tl.sqrt_rn(x, _builder=None)||999
+tl.static_assert(cond, msg='', _builder=None)||999
+tl.static_print(*values, sep: 'str' = ' ', end: 'str' = '\n', file=None, flush=False, _builder=None)||999
+tl.static_range(arg1, arg2=None, step=None)||999
+tl.store(pointer, value, mask=None, boundary_check=(), cache_modifier='', eviction_policy='', _builder=None)||999
+tl.str_to_ty(name)||999
+tl.sum(*args, **kwargs)||999
+tl.swizzle2d(*args, **kwargs)||999
+tl.tensor(handle, type: 'dtype')||999
+tl.trans(input: 'tensor', *dims, _builder=None)||999
+tl.uint16  (dtype)||999
+tl.uint32  (dtype)||999
+tl.uint64  (dtype)||999
+tl.uint8  (dtype)||999
+tl.uint_to_uniform_float(*args, **kwargs)||999
+tl.umulhi(x, y, _builder=None)||999
+tl.view(input, *shape, _builder=None)||999
+tl.void  (dtype)||999
+tl.where(condition, x, y, _builder=None)||999
+tl.xor_sum(input, axis=None, keep_dims=False, _builder=None, _generator=None)||999
+tl.zeros(*args, **kwargs)||999
+tl.zeros_like(*args, **kwargs)||999
+### triton.language.math (20 symbols)||999
+tl.math.List(*args, **kwargs)||999
+tl.math.T  (TypeVar)||999
+tl.math.abs(x, _builder=None)||999
+tl.math.ceil(x, _builder=None)||999
+tl.math.cos(x, _builder=None)||999
+tl.math.div_rn(x, y, _builder=None)||999
+tl.math.erf(x, _builder=None)||999
+tl.math.exp(x, _builder=None)||999
+tl.math.exp2(x, _builder=None)||999
+tl.math.fdiv(x, y, ieee_rounding=False, _builder=None)||999
+tl.math.floor(x, _builder=None)||999
+tl.math.fma(x, y, z, _builder=None)||999
+tl.math.log(x, _builder=None)||999
+tl.math.log2(x, _builder=None)||999
+tl.math.rsqrt(x, _builder=None)||999
+tl.math.sin(x, _builder=None)||999
+tl.math.sqrt(x, _builder=None)||999
+tl.math.sqrt_rn(x, _builder=None)||999
+tl.math.umulhi(x, y, _builder=None)||999
+tl.math.wraps(wrapped, assigned=('__module__', '__name__', '__qualname__', '__doc__', '__annotations__', '__type_params__'), updated=('__dict__',))||999

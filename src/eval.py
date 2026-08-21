@@ -33,6 +33,11 @@ def get_error_name(e: Exception) -> str:
     return f"{e.__class__.__module__}.{e.__class__.__name__}"
 
 
+# Correctness gate. Default 1e-2 = KernelBench v0/v0.1 and the harnesses of DR. Kernel
+# and KernelSkill. Override with KERNEL_EVAL_TOL to score the same kernel at another
+# gate (e.g. 5e-2 to reproduce this repo's pre-2026-08 numbers, 1e-4 for KernelBench main).
+CORRECTNESS_TOL = float(os.environ.get("KERNEL_EVAL_TOL", 1e-2))
+
 def set_seed(seed: int):
     torch.manual_seed(seed)
     # NOTE: this only sets on current cuda device
@@ -768,8 +773,13 @@ def run_and_check_correctness(
                     )
 
                 # check output value difference
+                # atol = rtol = 1e-02 matches KernelBench v0/v0.1 and the harnesses of the
+                # methods we compare against (DR. Kernel, KernelSkill). KernelBench main
+                # tightened its fp32 default to 1e-4 in 2025-11; see work/rerun_at_1e-2.md.
+                # KERNEL_EVAL_TOL overrides it, which is what lets the same kernel be scored
+                # at several gates without editing this file mid-experiment.
                 if not torch.allclose(
-                    output, output_new, atol=5e-02, rtol=5e-02
+                    output, output_new, atol=CORRECTNESS_TOL, rtol=CORRECTNESS_TOL
                 ):  # fail
                     max_diff = torch.max(torch.abs(output - output_new)).item()
                     avg_diff = torch.mean(torch.abs(output - output_new)).item()
