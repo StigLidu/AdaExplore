@@ -98,7 +98,7 @@ Run the agent on the synthesized set with online memory updates enabled:
 python agent/agent_entry.py --config config/SYN-v1/config_SYN-v1_none_MCTS.yaml
 ```
 
-This config uses `memory_update: true`, so failed generations are distilled into `outputs/SYN-v1_example_run/general_memory.txt` as the run progresses. If you want to refresh the bundled memory from historical logs under `outputs/...`, you can also build it offline with:
+This config uses `memory_update: true`, so failed generations are distilled into the memory file named by `general_memory_path` as the run progresses. You can also build a memory file offline from an existing run:
 
 ```bash
 python skill_memory/skill_memory.py \
@@ -120,8 +120,8 @@ The two configs above correspond directly to the **AdaExplore, 50-step, gpt-5-mi
 
 | Config | Benchmark | Problems | Steps / problem | Model |
 |---|---|---|---|---|
-| `config/KB-l2/config_KB-l2_AdaExplore_50.yaml` | KernelBench Level 2 | 100 (`test_list_2.txt`) | 50 | `gpt-5-mini` (OpenAI) |
-| `config/KB-l3/config_KB-l3_AdaExplore_50.yaml` | KernelBench Level 3 | 50 (`test_list_3.txt`) | 50 | `gpt-5-mini` (OpenAI) |
+| `config/KB-l2/config_KB-l2_AdaExplore_50.yaml` | KernelBench Level 2 | 100 | 50 | `gpt-5-mini` (OpenAI) |
+| `config/KB-l3/config_KB-l3_AdaExplore_50.yaml` | KernelBench Level 3 | 50 | 50 | `gpt-5-mini` (OpenAI) |
 
 Both configs already point to the bundled cross-task skill memory at `results/memory/general_memory_v1_200.txt`, so you can launch the reproduction directly without rerunning the Adapt stage.
 

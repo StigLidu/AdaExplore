@@ -19,7 +19,7 @@ Then open http://localhost:8000.
 
 ```bash
 python web/build_run_data.py \
-  experiments/MCTS_0120_KB-l2_50/2_83 \
+  <run_dir>/2_83 \
   web/showcase/kb-l2-p83.json \
   --label "KernelBench Level 2 — Problem 83"
 ```

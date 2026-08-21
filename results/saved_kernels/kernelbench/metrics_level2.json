@@ -1,11 +1,9 @@
 {
  "_note": "Released kernels are the best kernel each run produced that passes the repo's correctness gate. Where the run's recorded best fails that gate, the kernel is the fastest candidate from the same run and budget that does.",
- "_correctness_gate": "torch.allclose(atol=1e-02, rtol=1e-02) \u2014 src/eval.py CORRECTNESS_TOL",
+ "_correctness_gate": "torch.allclose(atol=1e-02, rtol=1e-02) — src/eval.py CORRECTNESS_TOL",
  "_dtype": "fp32 (TF32 disabled)",
  "_hardware": "NVIDIA RTX A6000",
  "_measure_result": "re-evaluation of the released kernel on a clock-locked GPU (1500 MHz); fast_p computed against a baseline re-timed in the same process",
- "_source_run": "experiments/release/MCTS_0120_KB-l2_200",
- "_checkpoint_step": 200,
  "problems": {
   "1": {
    "measure_result": {

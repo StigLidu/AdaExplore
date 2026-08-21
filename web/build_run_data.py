@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Pack one MCTS run directory (e.g. experiments/MCTS_0120_KB-l2_50/2_56/) into a
+Pack one MCTS run directory (one <level>_<problem_id> folder under a run) into a
 single JSON consumed by the web visualization.
 
 Usage:
