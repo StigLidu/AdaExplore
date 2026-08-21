@@ -81,9 +81,6 @@ def single_small_step(ref_arch_src: str, inference_server: str, previous_kernels
         problem_id=getattr(args, 'problem_id', None),
         gpu_name=getattr(args, 'gpu_name', None),
     )
-    #print(f"Tuned Metrics: {tuned_metrics}")
-    #print(f"Tuned Metrics 2: {tuned_metrics_2}")
-    #assert tuned_metrics == tuned_metrics_2, f"Tuned Metrics: {tuned_metrics} != Tuned Metrics 2: {tuned_metrics_2}"
 
     # Construct combined prompt for small step (reviser_prompt + separator + tuner_prompt)
     prompt = reviser_prompt + "\n" + "-" * 100 + "\n" + tuner_prompt

@@ -22,12 +22,10 @@ if os.path.basename(script_dir) == 'src':
 else:
     src_dir = script_dir
 
-# Add the parent directory to the path so we can import from src
 sys.path.insert(0, src_dir)
 
 from src.eval import eval_kernel_against_ref, KernelExecResult
 
-# Parse arguments from JSON
 args = json.loads(sys.argv[1])
 original_model_src = args['original_model_src']
 custom_model_src = args['custom_model_src']
@@ -44,7 +42,6 @@ gpu_name = args['gpu_name']
 level = args['level']
 problem_id = args['problem_id']
 
-# Set device
 if torch.cuda.is_available():
     torch.cuda.set_device(device_val)
     device = device_val
@@ -69,7 +66,6 @@ try:
         problem_id=problem_id,
     )
     
-    # Serialize result to JSON
     if result is None:
         result_dict = None
     else:

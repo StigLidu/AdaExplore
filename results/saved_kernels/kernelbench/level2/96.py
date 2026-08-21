@@ -40,52 +40,68 @@ class ModelNew(nn.Module):
         self.clamp_min = 0.0
         self.clamp_max = 1.0
 
-        # Convert conv params to fp16 and make them channels_last_3d once for best cuDNN performance.
+        # Convert conv params to fp16 and make them contiguous once.
         with torch.no_grad():
             w = self.conv_transpose.weight.data
             try:
-                # Prefer channels_last_3d layout to give cuDNN the NHWC-like view for 3D convs.
+                # Prefer a contiguous layout; channels_last_3d may help on some devices but can hurt on others.
+                # We attempt channels_last_3d and fall back to plain contiguous.
                 w = w.contiguous(memory_format=torch.channels_last_3d)
             except Exception:
                 w = w.contiguous()
-            # store fp16 weights in the desired memory format and disable grad for inference speed
+            # store fp16 weights (update parameter storage in place to avoid extra copies later)
             self.conv_transpose.weight.data = w.half()
-            self.conv_transpose.weight.requires_grad = False
-            # Remove bias to reduce memory traffic if not needed by the model.
-            self.conv_transpose.bias = None
-
-        # Cache target dtype and memory format for fast input preparation; avoid per-call layout/dtype checks.
-        self._target_dtype = self.conv_transpose.weight.dtype
-        self._target_memfmt = torch.channels_last_3d
-        self._last_input_shape = None
-
-        # Put module in eval mode to avoid any training-specific overhead (inference-focused optimization)
-        self.eval()
+            if self.conv_transpose.bias is not None:
+                # bias is 1D; ensure contiguous storage before casting to fp16
+                b = self.conv_transpose.bias.data
+                b = b.contiguous()
+                self.conv_transpose.bias.data = b.half()
+            # Note: we intentionally avoid calling self.conv_transpose.to(dtype=torch.float16) here.
+            # Individual parameter tensors have been converted to fp16 above, which is sufficient and avoids
+            # module-wide conversions that can allocate temporaries or change buffers unexpectedly.
 
     def forward(self, x):
-        # Inference-only fast path: prepare input only when shape/dtype/layout changes.
-        with torch.no_grad():
-            # Fast path: if input already matches target dtype and memory format and shape, skip conversion.
-            if x.shape != self._last_input_shape or x.dtype != self._target_dtype or not x.is_contiguous(memory_format=self._target_memfmt):
-                # Convert/copy input once to target dtype and memory format.
-                x = x.to(dtype=self._target_dtype, non_blocking=True).contiguous(memory_format=self._target_memfmt)
-                self._last_input_shape = x.shape
+        # Ensure input is on the same device as the module to avoid implicit device transfers during layout ops.
+        device = next(self.conv_transpose.parameters()).device
+        if x.device != device:
+            x = x.to(device, non_blocking=True)
 
-            # ConvTranspose3d will execute with fp16 weights/inputs -> fp16 output (Tensor Cores used where available)
-            x = self.conv_transpose(x)
+        # Only convert/reorder when necessary to avoid an expensive full-tensor reformat on every call.
+        need_convert = (x.dtype != torch.float16)
+        try:
+            need_mem = not x.is_contiguous(memory_format=torch.channels_last_3d)
+        except Exception:
+            need_mem = not x.is_contiguous()
 
-            # MaxPool3d in fp16 (fast builtin kernel)
-            x = F.max_pool3d(x, kernel_size=self.maxpool_kernel_size, stride=self.maxpool_kernel_size)
+        if need_convert or need_mem:
+            try:
+                x = x.to(dtype=torch.float16, memory_format=torch.channels_last_3d)
+            except Exception:
+                # Fallback if channels_last_3d unsupported for this tensor
+                x = x.to(dtype=torch.float16).contiguous()
+        else:
+            # Ensure dtype matches even if layout is already acceptable
+            if x.dtype != torch.float16:
+                x = x.to(dtype=torch.float16)
 
-            # Global average pooling over spatial dims (D,H,W). Keepdim to match original output shape (N,C,1,1,1).
-            pooled = x.mean(dim=(2, 3, 4), keepdim=True)
+        # No padded input channels are used in this variant; nothing to do here.
 
-            # In-place clamp to avoid an extra allocation for this tiny tensor
-            pooled = pooled.clamp_(min=self.clamp_min, max=self.clamp_max)
+        # ConvTranspose3d will execute with fp16 weights/inputs -> fp16 output (Tensor Cores used where available)
+        x = self.conv_transpose(x)
 
-            # Cast small output to fp32 (matches original model)
-            if pooled.dtype != torch.float32:
-                pooled = pooled.float()
+        # MaxPool3d in fp16 (fast builtin kernel)
+        # Use functional API to avoid extra module state
+        x = F.max_pool3d(x, kernel_size=self.maxpool_kernel_size, stride=self.maxpool_kernel_size)
+
+        # Use optimized pooling kernel for global average pooling
+        pooled = F.adaptive_avg_pool3d(x, (1, 1, 1))
+
+        # In-place clamp to avoid an extra allocation for this tiny tensor
+        pooled = pooled.clamp_(min=self.clamp_min, max=self.clamp_max)
+
+        # Cast small output to fp32 (matches original model)
+        if pooled.dtype != torch.float32:
+            pooled = pooled.float()
 
         return pooled
 

@@ -3,57 +3,53 @@ import torch.nn as nn
 import triton
 import triton.language as tl
 
-# Autotune configs tuned for large contiguous elementwise ops on Ampere (A6000).
-# Use large BLOCK sizes to maximize bandwidth and reduce kernel-launch overhead.
+# Autotune configs for the Triton kernel
 AUTOTUNE_CONFIGS = [
-    triton.Config({"BLOCK": 32768}, num_warps=8, num_stages=4),
-    triton.Config({"BLOCK": 65536}, num_warps=8, num_stages=4),
-    triton.Config({"BLOCK": 131072}, num_warps=8, num_stages=4),
+    triton.Config({"BLOCK": 1024}, num_warps=2, num_stages=2),
+    triton.Config({"BLOCK": 2048}, num_warps=4, num_stages=2),
+    triton.Config({"BLOCK": 4096}, num_warps=4, num_stages=3),
+    triton.Config({"BLOCK": 8192}, num_warps=8, num_stages=3),
 ]
 
 @triton.autotune(configs=AUTOTUNE_CONFIGS, key=['n_elements'])
 @triton.jit
-def _fp16_to_fp32_tanh_kernel(x_ptr, out_ptr, n_elements, BLOCK: tl.constexpr):
+def _tanh_half_to_float_kernel(x_ptr, out_ptr, n_elements, BLOCK: tl.constexpr):
     """
-    Triton kernel that:
-      - Loads fp16 values (contiguously) from x_ptr
-      - Converts to fp32
-      - Applies a fast rational approximation of tanh in fp32
-      - Stores fp32 results to out_ptr
-
-    The kernel is a flat (1D) kernel that processes BLOCK elements per program.
+    Load half-precision inputs, compute tanh in high precision (fp32), write fp32 outputs.
+    This fuses conversion and tanh into one kernel to reduce memory traffic and kernel launches.
+    x_ptr: pointer to input tensor in fp16
+    out_ptr: pointer to output tensor in fp32
+    n_elements: total elements to process
+    BLOCK: constexpr block size
     """
     pid = tl.program_id(0)
     offs = pid * BLOCK + tl.arange(0, BLOCK)
     mask = offs < n_elements
 
-    # Load fp16 and cast to fp32 for compute
-    x_h = tl.load(x_ptr + offs, mask=mask, other=0.0)  # fp16 load
-    x = tl.cast(x_h, tl.float32)
+    # Load fp16 values (returned as fp16) and cast to fp32 for compute
+    x_half = tl.load(x_ptr + offs, mask=mask, other=0.0)
+    x = tl.cast(x_half, tl.float32)
 
-    # Clamp inputs to avoid extreme values which saturate tanh
-    x = tl.where(x > 20.0, 20.0, tl.where(x < -20.0, -20.0, x))
+    # Compute tanh using exp formulation in fp32 for numerical stability:
+    # tanh(x) = (exp(2x) - 1) / (exp(2x) + 1)
+    # Use a small trick to avoid overflow for large x: clamp input to a reasonable range
+    # (tanh saturates quickly beyond ~10).
+    x_clamped = tl.where(x > 20.0, 20.0, tl.where(x < -20.0, -20.0, x))
+    e = tl.exp(2.0 * x_clamped)
+    y = (e - 1.0) / (e + 1.0)
 
-    # Fast rational approximation (Pade-like) for tanh:
-    # tanh(x) ~ x * (x^2 + 27) / (9*x^2 + 27)
-    # Chosen for speed (mul/add/div) and good accuracy over main dynamic range.
-    x2 = x * x
-    num = x * (x2 + 27.0)
-    den = 9.0 * x2 + 27.0
-    y = num / den
-
+    # Store as fp32
     tl.store(out_ptr + offs, y, mask=mask)
 
 
-def fused_fp16_tanh_to_fp32(x: torch.Tensor):
+def tanh_half_to_float(x: torch.Tensor):
     """
-    Wrapper to run the Triton kernel:
-      - x: fp16, contiguous, cuda
-      - returns: fp32 tensor with tanh applied elementwise
+    Wrapper to run the fused Triton kernel.
+    Input: x (fp16, contiguous, cuda)
+    Output: fp32 tensor with tanh applied elementwise
     """
     assert x.is_cuda, "Input must be on CUDA."
     assert x.dtype == torch.float16, "Input must be fp16."
-
     x = x.contiguous()
     n_elements = x.numel()
 
@@ -61,52 +57,55 @@ def fused_fp16_tanh_to_fp32(x: torch.Tensor):
     x_flat = x.view(-1)
     out_flat = out.view(-1)
 
+    # Choose grid based on BLOCK constexpr
+    # Triton will pick the best config via autotune
     grid = lambda meta: ((n_elements + meta['BLOCK'] - 1) // meta['BLOCK'],)
-    _fp16_to_fp32_tanh_kernel[grid](x_flat, out_flat, n_elements)
+    _tanh_half_to_float_kernel[grid](x_flat, out_flat, n_elements)
     return out
 
 
 class ModelNew(nn.Module):
     """
-    Optimized model:
-      - Fold external per-channel bias into ConvTranspose2d.bias at initialization
-        so there's no separate subtraction kernel at runtime.
-      - Run ConvTranspose2d in fp16 (Tensor Cores) for high throughput.
-      - Fuse fp16->fp32 conversion and tanh into a single Triton kernel (fused_fp16_tanh_to_fp32),
-        minimizing memory traffic and kernel launches.
+    Optimized Model:
+      - Runs ConvTranspose2d in fp16 (leveraging Tensor Cores / mixed precision).
+      - Fuses conversion + tanh into a single Triton kernel that reads fp16 conv output,
+        computes tanh in fp32, and writes fp32 outputs (reduces memory traffic and kernel launches).
+      - The provided per-channel bias (shape (C,1,1)) is folded into conv_transpose.bias at init,
+        so no separate subtraction kernel is required at runtime.
     """
     def __init__(self, in_channels, out_channels, kernel_size, bias_shape, stride=2, padding=1, output_padding=1):
         super(ModelNew, self).__init__()
-        # Ensure conv_transpose has a bias so we can fold the external bias into it.
+        # Create conv_transpose with bias so we can fold the external bias into it.
         self.conv_transpose = nn.ConvTranspose2d(
             in_channels, out_channels, kernel_size,
             stride=stride, padding=padding, output_padding=output_padding, bias=True
         )
 
-        # Create a temporary bias tensor and fold into conv_transpose.bias under no_grad.
-        # bias_shape expected (out_channels, 1, 1) or (out_channels,)
+        # Create a temporary bias parameter (cpu float32), then fold it into conv_transpose.bias
         bias_param = nn.Parameter(torch.randn(bias_shape, dtype=torch.float32))
         with torch.no_grad():
+            # conv_transpose.bias has shape (out_channels,)
+            # bias_param is (out_channels,1,1) -> flatten and subtract (so final conv bias includes effect)
             self.conv_transpose.bias.data -= bias_param.view(-1)
 
-        # Move conv parameters to fp16 to utilize Tensor Cores for conv_transpose.
-        # Keep module parameters in fp16 to avoid repeated casts each forward.
+        # Convert convolution parameters to fp16 to leverage fast fp16 conv (Tensor Cores)
+        # We keep the module itself in fp16 to avoid repeated casting of weights each forward.
         self.conv_transpose.to(torch.float16)
 
     def forward(self, x):
-        # x is expected fp32 (per original spec). Cast to fp16 for the convolution.
+        # Expect x as float32. Cast to float16 for the convolution to use Tensor Cores.
         x_h = x.half()
-
-        # Ensure device match between input and conv params
+        # Ensure input is on same device as conv params
         device = next(self.conv_transpose.parameters()).device
         if x_h.device != device:
             x_h = x_h.to(device)
 
-        # Run conv_transpose in fp16 (fast on Ampere via Tensor Cores)
+        # Run conv_transpose in fp16
         out_h = self.conv_transpose(x_h)
 
-        # Fuse cast + tanh into a single Triton kernel: fp16 -> fp32 with tanh applied.
-        out = fused_fp16_tanh_to_fp32(out_h)
+        # Fuse cast + tanh into a single Triton kernel:
+        # out_h is fp16 -> produce final fp32 tensor with tanh applied.
+        out = tanh_half_to_float(out_h)
 
         return out
 

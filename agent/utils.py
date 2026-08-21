@@ -384,14 +384,13 @@ def load_config_from_yaml(args: argparse.Namespace, parser: argparse.ArgumentPar
                     break
             
             # Handle different action types
-            if isinstance(arg_action, argparse._StoreTrueAction):
-                # For store_true, only set if YAML says True
-                if value is True:
-                    setattr(args, key, True)
-            elif isinstance(arg_action, argparse._StoreFalseAction):
-                # For store_false, only set if YAML says False
-                if value is False:
-                    setattr(args, key, False)
+            if isinstance(arg_action, (argparse._StoreTrueAction, argparse._StoreFalseAction)):
+                # Honour the YAML value in both directions. Only setting one
+                # direction makes a flag whose argparse default is True (e.g.
+                # --use_remote_eval) impossible to turn off from a config file,
+                # since there is no matching --no_<flag> switch either.
+                if isinstance(value, bool):
+                    setattr(args, key, value)
             else:
                 # For other types, set the value
                 setattr(args, key, value)

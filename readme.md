@@ -98,7 +98,7 @@ Run the agent on the synthesized set with online memory updates enabled:
 python agent/agent_entry.py --config config/SYN-v1/config_SYN-v1_none_MCTS.yaml
 ```
 
-This config uses `memory_update: true`, so failed generations are distilled into `outputs/SYN-v1_example_run/general_memory.txt` as the run progresses. If you want to refresh the bundled memory from historical logs under `outputs/...`, you can also build it offline with:
+This config uses `memory_update: true`, so failed generations are distilled into the memory file named by `general_memory_path` as the run progresses. You can also build a memory file offline from an existing run:
 
 ```bash
 python skill_memory/skill_memory.py \
@@ -120,8 +120,8 @@ The two configs above correspond directly to the **AdaExplore, 50-step, gpt-5-mi
 
 | Config | Benchmark | Problems | Steps / problem | Model |
 |---|---|---|---|---|
-| `config/KB-l2/config_KB-l2_AdaExplore_50.yaml` | KernelBench Level 2 | 100 (`test_list_2.txt`) | 50 | `gpt-5-mini` (OpenAI) |
-| `config/KB-l3/config_KB-l3_AdaExplore_50.yaml` | KernelBench Level 3 | 50 (`test_list_3.txt`) | 50 | `gpt-5-mini` (OpenAI) |
+| `config/KB-l2/config_KB-l2_AdaExplore_50.yaml` | KernelBench Level 2 | 100 | 50 | `gpt-5-mini` (OpenAI) |
+| `config/KB-l3/config_KB-l3_AdaExplore_50.yaml` | KernelBench Level 3 | 50 | 50 | `gpt-5-mini` (OpenAI) |
 
 Both configs already point to the bundled cross-task skill memory at `results/memory/general_memory_v1_200.txt`, so you can launch the reproduction directly without rerunning the Adapt stage.
 
@@ -137,8 +137,6 @@ python tool_scripts/stats.py --log_folder outputs/KB-l3_AdaExplore_50 --step 50
 ```
 
 This reports correctness rate and aggregate speedup statistics (mean / median / fast_p threshold accuracies). If you want to re-measure performance with more trials before reporting, run `tool_scripts/re_evaluate.py` first (see the Evaluation section below).
-
-We release the raw run traces (per-task step kernels, prompts, and metrics) used for the paper at [VanishD/AdaExplore_Traces](https://huggingface.co/datasets/VanishD/AdaExplore_Traces). Download and extract an archive, then verify the reported numbers directly from them with the same script, e.g. `python tool_scripts/stats.py --log_folder MCTS_0120_KB-l2_200 --step 200` (and `--log_folder MCTS_0120_KB-l3_100 --step 100` for Level 3).
 
 **Cost / runtime expectations.** A full 50-step Level 2 run hits the OpenAI API on the order of $10^4$ requests; budget several hours of wall-clock time on a single Ampere GPU and a non-trivial token bill. Both can be reduced for smoke testing by editing the test list (e.g. `2 1` to evaluate only level-2 problem 1) or by lowering `total_steps`.
 

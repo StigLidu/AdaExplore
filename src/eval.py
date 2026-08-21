@@ -33,6 +33,11 @@ def get_error_name(e: Exception) -> str:
     return f"{e.__class__.__module__}.{e.__class__.__name__}"
 
 
+# Correctness gate. Default 1e-2 = KernelBench v0/v0.1 and the harnesses of DR. Kernel
+# and KernelSkill. Override with KERNEL_EVAL_TOL to score the same kernel at another
+# gate (e.g. 5e-2 to reproduce this repo's pre-2026-08 numbers, 1e-4 for KernelBench main).
+CORRECTNESS_TOL = float(os.environ.get("KERNEL_EVAL_TOL", 1e-2))
+
 def set_seed(seed: int):
     torch.manual_seed(seed)
     # NOTE: this only sets on current cuda device
@@ -120,24 +125,17 @@ def load_custom_model_with_tempfile(model_custom_src, entry_point="ModelNew"):
     with the @triton.jit decorator.
     """
 
-    # Create a temporary named file with a .py extension
     with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as tmp_file:
-        # Write the code string into the file
         tmp_file.write(model_custom_src)
-        # Capture the path to the file
         tempfile_path = tmp_file.name
         temp_file = tmp_file
 
-    # Create a module specification pointing to our temp file
     spec = importlib.util.spec_from_file_location("temp_module", tempfile_path)
-    # Create a new module based on that spec
     temp_module = importlib.util.module_from_spec(spec)
-    # Execute the code in the module's namespace
     spec.loader.exec_module(temp_module)
 
     ModelNew = getattr(temp_module, entry_point)
 
-    # Return the object (class, function, etc.) that was defined in the code
     return ModelNew, temp_file
 
 
@@ -234,7 +232,6 @@ def load_custom_model(
 
 def _cleanup_cuda_extensions():
     """Helper function to cleanup compiled CUDA extensions"""
-    # SIMON NOTE: is this necessary?
     import shutil
 
     torch_extensions_path = os.path.join(
@@ -258,7 +255,6 @@ def graceful_eval_cleanup(
         with torch.cuda.device(device):
             torch.cuda.empty_cache()
 
-            # does this help?
             torch.cuda.reset_peak_memory_stats(device=device)
 
             torch.cuda.synchronize(
@@ -269,8 +265,6 @@ def graceful_eval_cleanup(
     if tempfile:
         tempfile.close()
         os.remove(tempfile.name)
-
-    # _cleanup_cuda_extensions() # SIMON NOTE: is this necessary?
 
 
 def build_compile_cache(
@@ -283,7 +277,6 @@ def build_compile_cache(
     Should be able to run on CPUs to do this massively in parallel
 
     Don't limit ninja to set default number of workers, let it use all the cpu cores possible
-    # try do this with a subprocess
     NOTE: currently stdout_buffer does not capture all the compiler warning and failure messages
     Returns:
         tuple[bool, str]: whether compilation is successful, stdout content as string
@@ -296,12 +289,10 @@ def build_compile_cache(
 
     try:
         os.environ["TORCH_USE_CUDA_DSA"] = "1"  # compile with device side assertion
-        # sys.stdout.flush()
 
         # Capture stdout during compilation
         with redirect_stdout(stdout_buffer), redirect_stderr(stdout_buffer):
             load_custom_model(custom_model_src, context, build_dir)
-            # sys.stdout.flush()
 
         if verbose:
             print(f"[Compilation] Compilation Successful, saved cache at: {build_dir}")
@@ -362,16 +353,11 @@ def eval_kernel_against_ref(
             else:
                 with open(baseline_time_filepath, "r") as f:
                     baseline_time_json = json.load(f)
-                # Convert level and problem_id to string for consistent matching
                 level_key = f"level{level}"
                 problem_id_str = str(problem_id)
                 if level_key in baseline_time_json:
-                    # baseline_time_json[level_key] is a dict with problem filenames as keys
                     for problem_name, problem_data in baseline_time_json[level_key].items():
-                        # problem_name format: "1_Square_matrix_multiplication_.py"
-                        # Check if it starts with "{problem_id}_"
                         if problem_name.startswith(f"{problem_id_str}_"):
-                            # problem_data is a dict with "mean", "std", etc.
                             baseline_time = problem_data
                             break
         except Exception as e:
@@ -424,7 +410,6 @@ def eval_kernel_against_ref(
     if verbose:
         print("[Eval] Loading and Compiling New Model with Custom CUDA Kernel")
 
-    # this is where compilation happens
     # STAGE 1: Compile the custom model
     try:
         os.environ["TORCH_USE_CUDA_DSA"] = "1"  # compile with device side assertion
@@ -438,9 +423,6 @@ def eval_kernel_against_ref(
             ModelNew = load_custom_model(custom_model_src, context, build_dir)
         torch.cuda.synchronize(device=device)  # not sure if this is too much
     except Exception as e:
-        #print(
-        #    f"Failed to compile custom CUDA kernel: Record as compilation failure. \nError: {e}"
-        #)
         # TODO: add metadata for compilation error (how to we get the compilation error message?)
 
         if "lock" in str(e) or "No such file or directory" in str(e):
@@ -460,7 +442,6 @@ def eval_kernel_against_ref(
                 compiled=False, metadata=metadata
             )  # skip further steps
 
-    # at this point we passed compilation
     # STAGE 2: Load the custom model
     try:
         with torch.no_grad():
@@ -471,9 +452,6 @@ def eval_kernel_against_ref(
         if verbose:
             print("[Eval] New Model with Custom CUDA Kernel Loaded")
     except RuntimeError as e:
-        #print(
-        #    f"Failed to load custom CUDA kernel; Compiled but not able to run, count as runtime error. \nError: {e}"
-        #)
         # TODO: add metadata for runtime error e.g. error in launching kernel, illegal memory access, ...
         graceful_eval_cleanup(context, device, tempfile)
         full_error = traceback.format_exc()
@@ -539,7 +517,6 @@ def eval_kernel_against_ref(
                     device=device,
                 )
 
-                # Measure original model time
                 # Clear GPU state before measuring original model to ensure fair comparison
                 if baseline_time is not None:
                     mean_orig = baseline_time["mean"]
@@ -575,8 +552,6 @@ def eval_kernel_against_ref(
                 kernel_exec_result.runtime = runtime_stats["mean"]
                 kernel_exec_result.runtime_stats = runtime_stats
         except Exception as e:
-            # TODO: seems like this is not working as expected
-            # TODO: Randomness or other issues?
             if verbose:
                 print(f"[Eval] Error in Measuring Performance: {e}")
             full_error = traceback.format_exc()
@@ -594,7 +569,6 @@ def extract_last_error(error_str: str) -> str:
     Extract the last error from the error string
     """
     last_file_line = "  File " + error_str.split("\n  File ")[-1]
-    # remove the first line
     last_file_line = "\n".join(last_file_line.split("\n")[1:])
     return last_file_line
 
@@ -663,18 +637,14 @@ def time_execution_with_cuda_event(
 
     # Actual trials
     for trial in range(num_trials):
-        # create event marker default is not interprocess
         start_event = torch.cuda.Event(enable_timing=True)
         end_event = torch.cuda.Event(enable_timing=True)
-        # synchronize to ensure the device is ready
         torch.cuda.synchronize(device=device)
         start_event.record()
         kernel_fn(*args)
         end_event.record()
-        # Synchronize to ensure the events have completed
         torch.cuda.synchronize(device=device)
 
-        # Calculate the elapsed time in milliseconds
         elapsed_time_ms = start_event.elapsed_time(end_event)
         if verbose:
             print(f"Trial {trial + 1}: {elapsed_time_ms:.3g} ms")
@@ -768,8 +738,13 @@ def run_and_check_correctness(
                     )
 
                 # check output value difference
+                # atol = rtol = 1e-02 matches KernelBench v0/v0.1 and the harnesses of the
+                # methods we compare against (DR. Kernel, KernelSkill). KernelBench main
+                # tightened its fp32 default to 1e-4 in 2025-11.
+                # KERNEL_EVAL_TOL overrides it, which is what lets the same kernel be scored
+                # at several gates without editing this file mid-experiment.
                 if not torch.allclose(
-                    output, output_new, atol=5e-02, rtol=5e-02
+                    output, output_new, atol=CORRECTNESS_TOL, rtol=CORRECTNESS_TOL
                 ):  # fail
                     max_diff = torch.max(torch.abs(output - output_new)).item()
                     avg_diff = torch.mean(torch.abs(output - output_new)).item()
@@ -786,8 +761,6 @@ def run_and_check_correctness(
             except Exception as e:
                 import traceback
                 full_error = traceback.format_exc()
-                #print("[Error] Exception happens during correctness check")
-                #print(f"Error in launching kernel for ModelNew: {full_error}")
 
                 metadata = register_and_format_exception(
                     "runtime_error", full_error, metadata, truncate=False
@@ -796,7 +769,6 @@ def run_and_check_correctness(
                 return KernelExecResult(
                     compiled=True, correctness=False, metadata=metadata
                 )
-                # break
 
     if verbose:
         print(

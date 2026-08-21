@@ -45,7 +45,6 @@ def construct_problem_dataset_from_problem_dir(problem_dir: str) -> list[str]:
 
     for file_name in os.listdir(problem_dir):
         if file_name.endswith(".py"):
-            # TODO: revisit later to satisfy eval harnes
             relative_path = os.path.join(problem_dir, file_name)
             DATASET.append(relative_path)
 
