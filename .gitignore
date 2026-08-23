@@ -47,4 +47,8 @@ test.txt
 outputs_paper/*
 experiments
 work/*
-paper/*
+paper/
+
+# Anonymous submission bundle
+anonymous/
+supplementary_materials*
